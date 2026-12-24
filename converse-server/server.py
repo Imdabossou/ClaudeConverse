@@ -304,7 +304,8 @@ def main():
         raise SystemExit("set CONVERSE_TOKEN or CONVERSE_TOKEN_FILE")
     load_voice()  # load the default voice now, not on the first call
     app = TokenGuard(mcp.streamable_http_app(host=HOST), TOKEN)
-    uvicorn.run(app, host=HOST, port=PORT, log_level="warning")
+    # Claude Code sessions keep their connections open, so don't wait for them to close
+    uvicorn.run(app, host=HOST, port=PORT, log_level="warning", timeout_graceful_shutdown=3)
 
 
 if __name__ == "__main__":
