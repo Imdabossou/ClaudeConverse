@@ -10,6 +10,7 @@ on this machine, and on remote machines through an SSH tunnel, connect the same
 way. Configuration comes from environment variables (see the CONFIG block).
 """
 import asyncio, hmac, json, os, queue, socket, tempfile, threading, time, wave
+from collections import deque
 from pathlib import Path
 
 import numpy as np
@@ -38,6 +39,11 @@ REC_RATE = 16000          # what Whisper wants
 FRAME = 480               # 30 ms at 16 kHz, a webrtcvad frame size
 PREROLL_FRAMES = 10       # keep 300 ms before speech starts
 START_FRAMES = 3          # 90 ms of speech counts as "started talking"
+RESUME_WINDOW = 8         # after a pause, you're talking again once
+RESUME_FRAMES = 4         # 4 of the last 8 frames (120 of 240 ms) are speech
+WORD_END_S = 0.5          # shorter sounds this soon after speech are the end of a word
+LEVEL_FRAMES = 166        # judge your speaking volume over the last ~5 s of speech
+QUIET_RATIO = 0.15        # sound below 15% of that volume counts as silence
 
 
 # ---------------------------------------------------------------- speech out
@@ -93,6 +99,35 @@ def chime(rising=True):
 
 
 # ---------------------------------------------------------------- speech in
+class PauseTimer:
+    """Seconds since the user last talked, ignoring clicks, breaths and quiet noise.
+
+    webrtcvad flags such sounds as speech now and then. Restarting the pause on
+    each one keeps a turn open long after the user has finished, so the pause only
+    restarts for sound that lasts and is near the user's own speaking volume.
+    """
+
+    def __init__(self):
+        self.levels = deque(maxlen=LEVEL_FRAMES)
+        self.recent = deque(maxlen=RESUME_WINDOW)
+        self.silent_s = 0.0    # since the last sound that counted
+        self.since_talk = 0.0  # since the last sustained speech
+
+    def add(self, frame, voiced):
+        """Take the next frame and return the length of the pause so far."""
+        if voiced:
+            samples = np.frombuffer(frame, dtype=np.int16).astype(np.float32)
+            level = float(np.std(samples))  # not RMS: ignores a mic's constant offset
+            self.levels.append(level)
+            voiced = level >= QUIET_RATIO * float(np.median(self.levels))
+        self.recent.append(voiced)
+        talking = voiced and sum(self.recent) >= RESUME_FRAMES
+        self.since_talk = 0.0 if talking else self.since_talk + FRAME / REC_RATE
+        counts = talking or (voiced and self.since_talk < WORD_END_S)
+        self.silent_s = 0.0 if counts else self.silent_s + FRAME / REC_RATE
+        return self.silent_s
+
+
 def listen(max_s=120.0, min_s=1.0):
     """Record until the user has spoken and then paused for SILENCE_S.
 
@@ -102,7 +137,7 @@ def listen(max_s=120.0, min_s=1.0):
     frames: queue.Queue = queue.Queue()
     stream = sd.InputStream(samplerate=REC_RATE, channels=1, dtype="int16", blocksize=FRAME,
                             callback=lambda data, *_: frames.put(bytes(data)))
-    preroll, speech, voiced_run, silent_s = [], [], 0, 0.0
+    preroll, speech, voiced_run, pause = [], [], 0, PauseTimer()
     started, talk_start = False, 0.0
     begin = time.monotonic()
     with stream:
@@ -119,8 +154,7 @@ def listen(max_s=120.0, min_s=1.0):
                     started, speech, talk_start = True, list(preroll), time.monotonic()
                 continue
             speech.append(frame)
-            silent_s = 0.0 if voiced else silent_s + FRAME / REC_RATE
-            if silent_s >= SILENCE_S and time.monotonic() - talk_start >= min_s:
+            if pause.add(frame, voiced) >= SILENCE_S and time.monotonic() - talk_start >= min_s:
                 break
     return b"".join(speech) if started else None
 

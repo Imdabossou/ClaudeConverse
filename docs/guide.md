@@ -69,7 +69,7 @@ journalctl --user -u claude-converse -f
 
 - **"hyprwhspr not reachable":** hyprwhspr isn't running: `systemctl --user start hyprwhspr`.
 - **"Cannot transcribe a file while recording":** hyprwhspr was busy with a dictation. Finish it and speak again.
-- **It cuts you off, or waits too long:** raise or lower `CONVERSE_SILENCE`. If background noise counts as speech, raise `CONVERSE_VAD`.
+- **It cuts you off, or waits too long:** raise or lower `CONVERSE_SILENCE`. Clicks, breaths and quiet background noise are ignored; if louder noise still counts as speech, raise `CONVERSE_VAD`.
 - **Wrong mic or speakers:** the server uses your system's default devices. Change them in your sound settings, then restart `claude-converse`.
 - **`/converse` says it can't connect:** check that `claude-converse` is running. On a remote, also check its tunnel on this machine: `journalctl --user -u 'claude-converse-tunnel@*'`.
 - **After an Arch Python upgrade** (for example, 3.14 to 3.15): run `./install.sh` again to rebuild the venv.
