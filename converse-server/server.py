@@ -296,8 +296,45 @@ def selftest():
     print(json.dumps({"voices": sorted(voice_files()), "heard": transcribe(pcm.tobytes())}))
 
 
+def mictest(talk_s=5, quiet_s=10):
+    """Show what the microphone picks up while the user talks, then stays quiet.
+
+    Prints sound levels only; no audio is saved or transcribed.
+    """
+    device = sd.query_devices(kind="input")
+    print(f"mic: {device['name']}\nsettings: silence {SILENCE_S} s, vad {VAD_LEVEL}, "
+          f"quiet ratio {QUIET_RATIO}")
+    vad, pause, rows, ended = webrtcvad.Vad(VAD_LEVEL), PauseTimer(), [], None
+    per_s = REC_RATE / FRAME
+    frames: queue.Queue = queue.Queue()
+    print(f"TALK now, for {talk_s} seconds...", flush=True)
+    with sd.InputStream(samplerate=REC_RATE, channels=1, dtype="int16", blocksize=FRAME,
+                        callback=lambda data, *_: frames.put(bytes(data))):
+        for i in range(int((talk_s + quiet_s) * per_s)):
+            if i == int(talk_s * per_s):
+                print(f"STOP talking and stay quiet for {quiet_s} seconds...", flush=True)
+            frame = frames.get(timeout=5)
+            voiced = vad.is_speech(frame, REC_RATE)
+            silent_s = pause.add(frame, voiced)
+            level = float(np.std(np.frombuffer(frame, dtype=np.int16).astype(np.float32)))
+            rows.append((level, voiced, silent_s == 0.0))
+            if ended is None and i >= talk_s * per_s and silent_s >= SILENCE_S:
+                ended = i / per_s - talk_s
+    print("second  phase  level  loudest  vad%  counted%")
+    for sec in range(talk_s + quiet_s):
+        part = rows[int(sec * per_s):int((sec + 1) * per_s)]
+        levels = [row[0] for row in part]
+        print(f"{sec + 1:6}  {'talk ' if sec < talk_s else 'quiet'}  {np.median(levels):5.0f}  "
+              f"{max(levels):7.0f}  {100 * np.mean([row[1] for row in part]):4.0f}  "
+              f"{100 * np.mean([row[2] for row in part]):8.0f}")
+    print(f"your turn would end {ended:.1f} s after STOP" if ended is not None
+          else f"your turn would NOT have ended within {quiet_s} s")
+
+
 def main():
     import sys
+    if "--mictest" in sys.argv:
+        return mictest()
     if "--selftest" in sys.argv:
         return selftest()
     if not TOKEN:
